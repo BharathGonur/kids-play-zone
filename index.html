@@ -1,0 +1,141 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#2b2d83">
+<title>Soft Play</title>
+<style>
+:root{--ink:#22234a;--bg:#eef0fb;--card:#fff;--main:#2b2d83;--bad:#c62828}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+header{background:var(--main);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center}
+main{padding:12px 12px 90px;max-width:560px;margin:auto}
+input,select,button{font:inherit;width:100%;padding:12px;margin:5px 0;border-radius:10px;border:1px solid #b9bbd8;background:#fff;color:var(--ink)}
+button{background:var(--main);color:#fff;border:0;font-weight:700}header button{width:auto;padding:6px 12px;background:#ffffff33}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;padding:6px;background:#fff}
+nav button{margin:0;background:#fff;color:var(--ink)}nav button.on{background:var(--main);color:#fff}
+.card{background:var(--card);border-radius:14px;padding:12px;margin:10px 0;border-left:18px solid #ccc}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.time{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums}
+.exp{background:#ffe3e3}.exp .time{color:var(--bad);font-size:20px}.warn{background:#fff3cd}
+.bands{display:flex;gap:8px}.bands label{flex:1;height:44px;border-radius:22px;border:4px solid transparent}
+.bands input{opacity:0;position:absolute;width:1px}.bands label:has(:checked){border-color:var(--ink)}
+.bands label:has(:focus-visible){outline:3px solid var(--main)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}.stats div{background:#fff;border-radius:12px;padding:12px}.stats b{display:block;font-size:28px}
+#toast{position:fixed;left:12px;right:12px;bottom:74px;background:var(--ink);color:#fff;padding:12px;border-radius:10px}
+[hidden]{display:none!important}
+</style></head><body>
+<header><strong>Soft Play</strong><span id="net"></span><button id="out" hidden>Sign out</button></header>
+<main>
+<form id="login" hidden><h2>Sign in</h2><input name="email" type="email" placeholder="Email" required><input name="pass" type="password" placeholder="Password" required><button>Sign in</button></form>
+<section id="live" data-tab hidden><div id="kids"></div></section>
+<section id="entry" data-tab hidden><form id="walk"><h2>Walk-in entry</h2>
+<input name="child" placeholder="Child name" required><input name="phone" type="tel" placeholder="Parent phone" required>
+<div class="bands"></div><button>Start 1 hour</button></form></section>
+<section id="passes" data-tab hidden>
+<form id="use"><h2>Pass session</h2><input name="no" placeholder="Pass number" required autocapitalize="characters">
+<div id="bal"></div><label>Day<select name="day"></select></label><div class="bands"></div><button>Start pass session</button></form>
+<form id="newpass" hidden><h2>New pass (₹1000)</h2><input name="no" placeholder="Unique number on card" required pattern="[A-Za-z0-9\-]+">
+<input name="child" placeholder="Child name" required><input name="phone" type="tel" placeholder="Parent phone" required>
+<label>Issue date<input name="issued" type="date" required></label><button>Create pass</button></form></section>
+<section id="dash" data-tab hidden></section>
+</main>
+<nav hidden><button data-go="live">Playing</button><button data-go="entry">Walk-in</button><button data-go="passes">Pass</button><button data-go="dash">Dashboard</button></nav>
+<div id="toast" role="status" hidden></div>
+<script type="module">
+const V='https://www.gstatic.com/firebasejs/10.12.2/firebase-';
+const {initializeApp}=await import(V+'app.js');
+const A=await import(V+'auth.js'), F=await import(V+'firestore.js');
+
+/* PASTE YOUR FIREBASE CONFIG HERE */
+const config={apiKey:"AIzaSyCSRaAvw3NKb_rSyw0ScywFXkX174kj1rg",authDomain:"play-zone-app-47428.firebaseapp.com",projectId:"play-zone-app-47428",storageBucket:"play-zone-app-47428.firebasestorage.app",messagingSenderId:"905757498224",appId:"1:905757498224:web:9b4c1d61ab54edb8d7cdb5"};
+
+const app=initializeApp(config), auth=A.getAuth(app);
+const db=F.initializeFirestore(app,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})});
+const $=s=>document.querySelector(s), HOUR=36e5;
+const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const COLOURS=['#e53935','#1e88e5','#43a047','#fdd835','#8e24aa','#fb8c00'];
+const NAMES=['Red','Blue','Green','Yellow','Purple','Orange'];
+let role,user,visits=[],passes={},stops=[];
+const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const today=iso(new Date());
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const toast=m=>{const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(t.t);t.t=setTimeout(()=>t.hidden=true,4000)};
+const fail=e=>toast('Not saved: '+(e.code||e.message));
+const col=n=>F.collection(db,n);
+
+document.querySelectorAll('.bands').forEach(b=>b.innerHTML=COLOURS.map((c,i)=>`<label style="background:${c}" title="${NAMES[i]}"><input type="radio" name="colour" value="${i}" aria-label="${NAMES[i]}" required></label>`).join(''));
+$('#use').day.innerHTML=DAYS.map(d=>`<option>${d}</option>`).join('');
+$('#use').day.value=DAYS[new Date().getDay()];
+$('#newpass').issued.value=today;
+
+function show(id){document.querySelectorAll('[data-tab]').forEach(s=>s.hidden=s.id!==id);
+document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.go===id))}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.go));
+
+$('#login').onsubmit=e=>{e.preventDefault();const f=e.target;A.signInWithEmailAndPassword(auth,f.email.value,f.pass.value).catch(()=>toast('Wrong email or password, or no internet'))};
+$('#out').onclick=()=>A.signOut(auth);
+
+A.onAuthStateChanged(auth,async u=>{
+ stops.forEach(s=>s());stops=[];user=u;role=null;
+ if(u){try{role=(await F.getDoc(F.doc(db,'roles',u.uid))).data()?.role}catch(e){}
+  if(!role)toast('No role set for this user. Check setup step 4.')}
+ $('#login').hidden=!!u;$('#out').hidden=!u;$('nav').hidden=!role;$('#newpass').hidden=role!=='owner';
+ if(!role){show('');return}
+ const start=new Date().setHours(0,0,0,0);
+ stops=[F.onSnapshot(F.query(col('visits'),F.where('start','>=',start)),s=>{visits=s.docs.map(d=>({id:d.id,...d.data()}));render()},fail),
+  F.onSnapshot(col('passes'),s=>{passes={};s.forEach(d=>passes[d.id]=d.data());render()},fail)];
+ show('live');
+});
+
+const newVisit=(child,phone,colour,extra)=>({child,phone,colour:+colour,start:Date.now(),out:null,by:user.email,...extra});
+
+$('#walk').onsubmit=e=>{e.preventDefault();const f=e.target;
+ F.setDoc(F.doc(col('visits')),newVisit(f.child.value.trim(),f.phone.value.trim(),f.colour.value,{type:'walkin'})).catch(fail);
+ f.reset();show('live');toast('Timer started')};
+
+const passNo=f=>f.no.value.trim().toUpperCase();
+function balance(){const no=passNo($('#use')),p=passes[no];
+ $('#bal').innerHTML=!no?'':!p?'Pass not found':`<b>${esc(p.child)}</b><br>Weekday left: ${4-p.wd} of 4, weekend left: ${4-p.we} of 4<br>Valid till ${p.expiry}${today>p.expiry?' (expired)':''}`}
+$('#use').no.oninput=balance;
+
+$('#use').onsubmit=e=>{e.preventDefault();const f=e.target,no=passNo(f),p=passes[no],day=f.day.value;
+ const key=day==='Saturday'||day==='Sunday'?'we':'wd';
+ if(!p)return toast('Pass not found');
+ if(today>p.expiry)return toast('Pass expired on '+p.expiry);
+ if(p[key]>=4)return toast('No '+(key==='we'?'weekend':'weekday')+' sessions left');
+ if(visits.some(v=>v.passNo===no&&!v.out&&Date.now()<v.start+HOUR))return toast('This pass is already playing');
+ const b=F.writeBatch(db);
+ b.update(F.doc(db,'passes',no),{[key]:F.increment(1)});
+ b.set(F.doc(col('visits')),newVisit(p.child,p.phone,f.colour.value,{type:'pass',passNo:no,day}));
+ b.commit().catch(fail);
+ f.reset();f.day.value=DAYS[new Date().getDay()];balance();show('live');toast(`Session recorded for pass ${no} (${day})`)};
+
+$('#newpass').onsubmit=e=>{e.preventDefault();const f=e.target,no=passNo(f);
+ if(passes[no])return toast('Pass number already used');
+ const d=new Date(f.issued.value+'T23:59:59');d.setDate(d.getDate()+30);
+ F.setDoc(F.doc(db,'passes',no),{child:f.child.value.trim(),phone:f.phone.value.trim(),issued:f.issued.value,expiry:iso(d),expiresAt:F.Timestamp.fromDate(d),wd:0,we:0,by:user.email}).catch(fail);
+ f.reset();f.issued.value=today;toast('Pass '+no+' created')};
+
+document.addEventListener('click',e=>{const {done,undo}=e.target.dataset;
+ if(done)F.updateDoc(F.doc(db,'visits',done),{out:Date.now()}).catch(fail);
+ if(undo&&confirm('Delete this entry?')){const v=visits.find(x=>x.id===undo),b=F.writeBatch(db);
+  b.delete(F.doc(db,'visits',undo));
+  if(v.passNo)b.update(F.doc(db,'passes',v.passNo),{[v.day==='Saturday'||v.day==='Sunday'?'we':'wd']:F.increment(-1)});
+  b.commit().catch(fail)}});
+
+function render(){
+ $('#net').textContent=navigator.onLine?'':'Offline';
+ const active=visits.filter(v=>!v.out).sort((a,b)=>a.start-b.start);
+ $('#kids').innerHTML=active.map(v=>{const left=v.start+HOUR-Date.now();
+  const t=left<=0?'Time expired':Math.floor(left/6e4)+':'+String(Math.floor(left/1000)%60).padStart(2,'0');
+  return `<div class="card ${left<=0?'exp':left<3e5?'warn':''}" style="border-left-color:${COLOURS[v.colour]}">
+  <div class="row"><div><b>${esc(v.child)}</b><br><a href="tel:${esc(v.phone)}">${esc(v.phone)}</a><br>In ${new Date(v.start).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, ${NAMES[v.colour]}${v.passNo?', pass '+esc(v.passNo):''}</div><div class="time">${t}</div></div>
+  <button data-done="${v.id}">Check out</button>${role==='owner'?`<button data-undo="${v.id}">Undo entry</button>`:''}</div>`}).join('')||'<p>No kids playing. Add one from Walk-in or Pass.</p>';
+ const n=f=>visits.filter(f).length, soon=iso(new Date(Date.now()+5*864e5));
+ const ending=Object.entries(passes).filter(([,p])=>p.expiry>=today&&p.expiry<=soon&&p.wd+p.we<8);
+ $('#dash').innerHTML=`<h2>Today</h2><div class="stats">
+ <div>Playing<b>${active.length}</b></div><div>Time expired<b>${active.filter(v=>Date.now()>=v.start+HOUR).length}</b></div>
+ <div>Walk-ins<b>${n(v=>v.type==='walkin')}</b></div><div>Pass sessions<b>${n(v=>v.type==='pass')}</b></div></div>
+ <h3>Pass sessions today</h3>${visits.filter(v=>v.passNo).map(v=>`<p>${esc(v.passNo)}, ${esc(v.child)}, ${v.day}</p>`).join('')||'<p>None yet</p>'}
+ <h3>Passes ending in 5 days</h3>${ending.map(([no,p])=>`<p>${esc(no)}, ${esc(p.child)}, ${8-p.wd-p.we} left, ${p.expiry}</p>`).join('')||'<p>None</p>'}`;
+}
+setInterval(()=>{if(iso(new Date())!==today)location.reload();else if(role)render()},1000);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script></body></html>
